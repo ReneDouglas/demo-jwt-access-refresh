@@ -135,6 +135,39 @@ SELECT * FROM users_roles;
 SELECT * FROM sessions;   -- uma linha por login; o logout apaga a linha
 ```
 
+## Job agendado: limpeza de sessões
+
+Quem faz login e nunca mais volta (não faz refresh nem logout) deixa uma linha em `sessions` com o refresh token já expirado. O `job/SessionCleanupJob` apaga essas linhas de tempos em tempos, sem depender de nenhuma requisição HTTP: o próprio Spring chama o método no horário da cron.
+
+O job precisa de três peças:
+
+1. `@EnableScheduling` na `DemoJwtApplication`, que liga o agendador do Spring;
+2. a classe do job anotada com `@Component`, para virar um bean;
+3. o método anotado com `@Scheduled(cron = "${jwt.refresh-token.cleanup-cron}")`. A cron é lida do `application.properties`.
+
+A cron do Spring tem **6 campos**: `segundo minuto hora dia mês dia-da-semana`.
+
+| Cron | Quando roda |
+| --- | --- |
+| `0 0 3 * * *` | todo dia às 03:00 (padrão do projeto) |
+| `0 * * * * *` | a cada minuto |
+| `*/10 * * * * *` | a cada 10 segundos |
+| `0 0 * * * MON-FRI` | de hora em hora, de segunda a sexta |
+
+Para ver o job em aula, coloque `jwt.refresh-token.cleanup-cron=*/10 * * * * *` e acompanhe o log:
+
+```text
+INFO ... SessionCleanupJob : Limpeza de sessoes: 0 sessao(oes) expirada(s) apagada(s)
+```
+
+Para ver uma sessão sendo apagada, faça login e, no console do H2, faça o refresh token expirar:
+
+```sql
+UPDATE sessions SET expires_at = DATEADD('DAY', -1, CURRENT_TIMESTAMP);
+```
+
+Na próxima execução, o log mostra `1 sessao(oes) expirada(s) apagada(s)` e a linha some da tabela.
+
 ## Configurações (`application.properties`)
 
 | Propriedade | Padrão | Para quê |
@@ -143,6 +176,7 @@ SELECT * FROM sessions;   -- uma linha por login; o logout apaga a linha
 | `jwt.access-token.expiration` | `15m` | duração do access token |
 | `jwt.refresh-token.expiration` | `7d` | duração do refresh token e do cookie |
 | `jwt.refresh-token.cookie-secure` | `true` | cookie só em HTTPS (navegadores e curl abrem exceção para `localhost`) |
+| `jwt.refresh-token.cleanup-cron` | `0 0 3 * * *` | quando o job apaga as sessões expiradas (todo dia às 03:00) |
 | `spring.security.oauth2.resourceserver.jwt.authorities-claim-name` | `roles` | claim do JWT de onde saem as roles |
 | `spring.security.oauth2.resourceserver.jwt.authority-prefix` | `ROLE_` | `ADMIN` vira `ROLE_ADMIN`, que é o que `hasRole("ADMIN")` confere |
 
@@ -158,6 +192,8 @@ src/main/java/com/exemplo/demojwt/
 ├── service/
 │   ├── UserService.java        # loadUserByUsername (usado no login), criar e listar usuários
 │   └── TokenService.java       # cria access token, sessão (refresh token) e cookie
+├── job/
+│   └── SessionCleanupJob.java  # tarefa agendada (cron) que apaga as sessões expiradas
 ├── entity/                     # User, Role, Session (users_roles é @ManyToMany em User)
 ├── repository/                 # UserRepository, RoleRepository, SessionRepository
 └── dto/                        # LoginRequest, TokenResponse, UserRequest, UserResponse
@@ -168,5 +204,4 @@ src/main/java/com/exemplo/demojwt/
 - O logout não invalida o access token já emitido: ele continua valendo até expirar (no máximo 15 min). Por isso a duração é curta.
 - O refresh token é salvo puro no banco. Em produção, salve apenas o hash dele (como se faz com senha).
 - O refresh token não muda a cada `/auth/refresh` (sem rotação). Ele vale os 7 dias inteiros.
-- Sessões expiradas que ninguém usou ficam na tabela. Uma tarefa `@Scheduled` poderia limpá-las.
 - Sem CORS. Se um front-end em outra origem (ex.: `localhost:5173`) for consumir a API, configure CORS com `allowCredentials(true)`.

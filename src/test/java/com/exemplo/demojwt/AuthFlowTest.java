@@ -1,5 +1,6 @@
 package com.exemplo.demojwt;
 
+import com.exemplo.demojwt.job.SessionCleanupJob;
 import com.jayway.jsonpath.JsonPath;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
@@ -26,6 +28,9 @@ class AuthFlowTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    SessionCleanupJob sessionCleanupJob;
 
     @Test
     void loginComSenhaErrada_retorna401() throws Exception {
@@ -80,6 +85,20 @@ class AuthFlowTest {
         mvc.perform(post("/auth/refresh").cookie(refreshCookie))
                 .andExpect(status().isUnauthorized())
                 .andExpect(status().reason("Refresh token expirado"));
+    }
+
+    @Test
+    void jobDeLimpeza_apagaSoAsSessoesExpiradas() throws Exception {
+        String expirada = login("maria").getCookie("refresh_token").getValue();
+        String valida = login("maria").getCookie("refresh_token").getValue();
+        jdbc.update("UPDATE sessions SET expires_at = DATEADD('DAY', -1, CURRENT_TIMESTAMP) WHERE refresh_token = ?",
+                expirada);
+
+        sessionCleanupJob.deleteExpiredSessions();   // chama o job direto, sem esperar a cron
+
+        String sql = "SELECT COUNT(*) FROM sessions WHERE refresh_token = ?";
+        assertEquals(0, jdbc.queryForObject(sql, Integer.class, expirada));
+        assertEquals(1, jdbc.queryForObject(sql, Integer.class, valida));
     }
 
     @Test
